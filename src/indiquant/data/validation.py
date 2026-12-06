@@ -356,22 +356,25 @@ class DataValidationEngine:
             )
         )
 
-        # 10. Stale prices (unchanged OHLC + zero volume for N consecutive days)
+        # 10. Stale prices (unchanged OHLC + zero volume for N consecutive days — vectorized)
         stale_records: list[dict[str, Any]] = []
-        for sec_id, grp in sorted_w.groupby("security_id"):
-            is_flat = (
-                (grp["close"] == grp["close"].shift(1))
-                & (grp["open"] == grp["close"])
-                & (grp["volume"] == 0)
-            )
-            streak = is_flat.groupby((~is_flat).cumsum()).cumsum()
-            hits = grp[streak >= self.stale_price_consecutive_days]
-            if not hits.empty:
+        same_sec = sorted_w["security_id"] == sorted_w["security_id"].shift(1)
+        is_flat = (
+            same_sec
+            & (sorted_w["close"] == sorted_w["close"].shift(1))
+            & (sorted_w["open"] == sorted_w["close"])
+            & (sorted_w["volume"] == 0)
+        )
+        run_id = (~is_flat).cumsum()
+        streaks = is_flat.groupby(run_id).cumsum()
+        stale_hits = sorted_w[streaks >= self.stale_price_consecutive_days]
+        if not stale_hits.empty:
+            for sec_id, grp in stale_hits.groupby("security_id", sort=False):
                 stale_records.append(
                     {
-                        "security_id": sec_id,
-                        "first_stale_date": str(hits["date"].iloc[0]),
-                        "stale_bars": int(len(hits)),
+                        "security_id": str(sec_id),
+                        "first_stale_date": str(grp["date"].iloc[0]),
+                        "stale_bars": int(len(grp)),
                     }
                 )
         checks.append(
@@ -385,17 +388,22 @@ class DataValidationEngine:
             )
         )
 
-        # 11. Suspended securities anomaly check
+        # 11. Suspended securities anomaly check (single preloaded query)
         susp_anomalies: list[dict[str, Any]] = []
         if security_master is not None:
-            for sec_id, grp in work.groupby("security_id"):
-                for dt in grp["date"].unique():
-                    if security_master.is_suspended(str(sec_id), dt):
-                        vol = float(grp.loc[grp["date"] == dt, "volume"].sum())
-                        if vol > 0:
+            suspensions = security_master.get_all_suspensions()
+            if suspensions:
+                susp_by_sec: dict[str, list[Any]] = {}
+                for sp in suspensions:
+                    susp_by_sec.setdefault(sp.security_id, []).append(sp)
+                cand = work[work["security_id"].isin(susp_by_sec.keys()) & (work["volume"] > 0)]
+                for row in cand[["security_id", "date", "volume"]].itertuples(index=False):
+                    for sp in susp_by_sec.get(str(row.security_id), ()):
+                        if sp.start_date <= row.date and (sp.end_date is None or sp.end_date >= row.date):
                             susp_anomalies.append(
-                                {"security_id": sec_id, "date": str(dt), "volume": vol}
+                                {"security_id": str(row.security_id), "date": str(row.date), "volume": float(row.volume)}
                             )
+                            break
         checks.append(
             ValidationCheckResult(
                 check_name="suspended_securities",

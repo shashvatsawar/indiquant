@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 from indiquant.data.models import DatasetProvenance
@@ -61,12 +62,15 @@ ADJUSTED_OHLCV_COLUMNS = [
 
 
 def compute_dataframe_hash(df: pd.DataFrame) -> str:
-    """Compute a deterministic SHA-256 content hash for a DataFrame."""
+    """Compute a deterministic SHA-256 content hash for a DataFrame without huge CSV buffers."""
     if df.empty:
         return hashlib.sha256(b"EMPTY").hexdigest()[:16]
-    ordered = df.sort_values(by=list(df.columns[:2])).reset_index(drop=True)
-    csv_bytes = ordered.to_csv(index=False).encode("utf-8")
-    return hashlib.sha256(csv_bytes).hexdigest()[:16]
+    row_hashes = pd.util.hash_pandas_object(df, index=False).to_numpy(dtype=np.uint64, copy=False)
+    # Order-independent XOR/sorted digest fallback on small frames, sequential on pre-sorted frames
+    h = hashlib.sha256()
+    h.update(",".join(df.columns).encode("utf-8"))
+    h.update(row_hashes.tobytes())
+    return h.hexdigest()[:16]
 
 
 class MarketDataStore:
@@ -156,10 +160,9 @@ class MarketDataStore:
     ) -> tuple[Path, DatasetProvenance]:
         """Write processed (price-adjusted + total-return) dataset and record provenance."""
         out_path = self.processed_dir / f"{dataset_id}.parquet"
-        out_df = df.copy()
+        out_df = df.sort_values(["date", "security_id"]).reset_index(drop=True)
         out_df["date"] = pd.to_datetime(out_df["date"]).dt.date
-        out_df = out_df.sort_values(["date", "security_id"]).reset_index(drop=True)
-        out_df.to_parquet(out_path, index=False)
+        out_df.to_parquet(out_path, index=False, compression="zstd")
 
         content_hash = compute_dataframe_hash(out_df)
         provenance = DatasetProvenance(

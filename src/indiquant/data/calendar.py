@@ -55,19 +55,24 @@ NSE_HOLIDAYS: set[date] = {
     date(2025, 8, 27), date(2025, 10, 2), date(2025, 10, 21), date(2025, 10, 22),
     date(2025, 11, 5), date(2025, 12, 25),
     # 2026
-    date(2026, 1, 26), date(2026, 3, 3), date(2026, 3, 26), date(2026, 3, 31),
+    date(2026, 1, 15), date(2026, 1, 26), date(2026, 3, 3), date(2026, 3, 26), date(2026, 3, 31),
     date(2026, 4, 3), date(2026, 4, 14), date(2026, 5, 1), date(2026, 5, 28),
     date(2026, 6, 26), date(2026, 9, 14), date(2026, 10, 2), date(2026, 10, 20),
     date(2026, 11, 10), date(2026, 11, 24), date(2026, 12, 25),
 }
 
-# Known weekend special trading sessions (e.g., Union Budget / Muhurat Trading Saturdays/Sundays)
+# Known special trading sessions (Union Budget / DR Saturdays & Diwali Muhurat evening sessions)
 NSE_SPECIAL_SESSIONS: set[date] = {
+    date(2018, 11, 7),  # Diwali Muhurat Trading
     date(2020, 2, 1),   # Union Budget Saturday
+    date(2021, 11, 4),  # Diwali Muhurat Trading
+    date(2022, 10, 24), # Diwali Muhurat Trading
     date(2024, 1, 20),  # Special live trading Saturday
     date(2024, 3, 2),   # Disaster recovery special session
     date(2024, 5, 18),  # Disaster recovery special session
+    date(2024, 11, 1),  # Diwali Muhurat Trading
     date(2025, 2, 1),   # Union Budget Saturday
+    date(2025, 10, 21), # Diwali Muhurat Trading
 }
 
 

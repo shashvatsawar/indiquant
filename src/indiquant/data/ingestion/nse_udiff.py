@@ -1,14 +1,16 @@
 """Official NSE UDiFF & Legacy Capital Market Bhavcopy Ingestion Adapter.
 
-Supports:
-- Direct download of official NSE UDiFF daily bhavcopies (Jul 2024+)
-- Legacy CM bhavcopy CSV layout parsing
-- Retries with exponential backoff (tenacity), rate limiting, raw ZIP caching, incremental updates
-- Preserves ISIN and raw unadjusted prices for survivorship-bias-free research
+Supports continuous 15-year+ NSE historical ingestion:
+- Legacy CM Bhavcopy archives (pre-2024-07-08):
+    `https://nsearchives.nseindia.com/content/historical/EQUITIES/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip`
+- UDiFF Common Bhavcopy archives (2024-07-08 onward):
+    `https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip`
+- Polite async batch downloading with concurrency cap, retries, raw ZIP caching, and yearly Parquet partitions.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
 from datetime import date
@@ -25,7 +27,8 @@ from indiquant.logging_utils import get_logger
 
 logger = get_logger(__name__)
 
-# Official NSE UDiFF CM Bhavcopy column mapping -> IndiQuant canonical raw schema
+UDIFF_CUTOFF_DATE = date(2024, 7, 8)
+
 UDIFF_COL_MAP = {
     "TradDt": "date",
     "TckrSymb": "symbol",
@@ -72,7 +75,6 @@ def parse_nse_bhavcopy_df(raw_df: pd.DataFrame, trade_date: date, source: str = 
     renamed = df.rename(columns=mapping)
     if "series" in renamed.columns:
         renamed["series"] = renamed["series"].astype(str).str.strip()
-        # Keep Equity (EQ, BE, BZ) series for Indian cash equity research
         renamed = renamed[renamed["series"].isin(["EQ", "BE", "BZ"])].copy()
 
     renamed["date"] = trade_date
@@ -81,8 +83,19 @@ def parse_nse_bhavcopy_df(raw_df: pd.DataFrame, trade_date: date, source: str = 
         renamed["isin"] = "UNKNOWN_" + renamed["symbol"]
     else:
         renamed["isin"] = renamed["isin"].astype(str).str.strip()
+        # Filter out malformed/missing ISIN rows or debt instruments with IN00...
+        renamed = renamed[renamed["isin"].str.startswith("INE", na=False)].copy()
 
-    # Permanent security_id anchored on ISIN (survives symbol changes)
+    # Deduplicate rare case where an ISIN has both EQ and BE rows on same date (prefer EQ)
+    if not renamed.empty:
+        series_prio = renamed["series"].map({"EQ": 0, "BE": 1, "BZ": 2}).fillna(9)
+        renamed = (
+            renamed.assign(_prio=series_prio)
+            .sort_values("_prio")
+            .drop_duplicates(subset=["isin"], keep="first")
+            .drop(columns=["_prio"])
+        )
+
     renamed["security_id"] = renamed["isin"]
     for num_col in ("open", "high", "low", "close", "prev_close", "volume", "turnover", "trades"):
         if num_col not in renamed.columns:
@@ -99,7 +112,7 @@ def parse_nse_bhavcopy_df(raw_df: pd.DataFrame, trade_date: date, source: str = 
 
 
 class NSEUDiFFAdapter(BaseDataAdapter):
-    """Fetches official NSE Capital Market UDiFF Bhavcopy archives."""
+    """Fetches official NSE Capital Market Bhavcopy archives (2012–present: Legacy CM + UDiFF)."""
 
     provider_name = "nse_udiff"
     survivorship_bias_free = True
@@ -108,12 +121,12 @@ class NSEUDiFFAdapter(BaseDataAdapter):
         self,
         store: MarketDataStore,
         calendar: NSETradingCalendar | None = None,
-        base_url: str = "https://nsearchives.nseindia.com/content/cm",
-        rate_limit_seconds: float = 1.0,
-        timeout_seconds: float = 20.0,
+        archive_root: str = "https://nsearchives.nseindia.com/content",
+        rate_limit_seconds: float = 0.2,
+        timeout_seconds: float = 25.0,
     ) -> None:
         super().__init__(store=store, calendar=calendar, rate_limit_seconds=rate_limit_seconds)
-        self.base_url = base_url.rstrip("/")
+        self.archive_root = archive_root.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._headers = {
             "User-Agent": (
@@ -124,14 +137,22 @@ class NSEUDiFFAdapter(BaseDataAdapter):
             "Referer": "https://www.nseindia.com/",
         }
 
+    def build_bhavcopy_url(self, d: date) -> str:
+        if d >= UDIFF_CUTOFF_DATE:
+            ymd = d.strftime("%Y%m%d")
+            return f"{self.archive_root}/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
+        mon = d.strftime("%b").upper()
+        dd = d.strftime("%d")
+        yyyy = d.strftime("%Y")
+        return f"{self.archive_root}/historical/EQUITIES/{yyyy}/{mon}/cm{dd}{mon}{yyyy}bhav.csv.zip"
+
     def build_udiff_url(self, d: date) -> str:
-        ymd = d.strftime("%Y%m%d")
-        return f"{self.base_url}/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
+        return self.build_bhavcopy_url(d)
 
     @retry(
         stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
+        wait=wait_exponential(multiplier=1, min=1, max=8),
+        retry=retry_if_exception_type((httpx.TransportError, httpx.TimeoutException)),
         reraise=True,
     )
     def _download_zip(self, url: str) -> bytes:
@@ -141,21 +162,108 @@ class NSEUDiFFAdapter(BaseDataAdapter):
             resp.raise_for_status()
             return resp.content
 
-    def fetch_day(self, d: date) -> pd.DataFrame:
-        """Download (or load from local cache) and parse a single day's NSE UDiFF Bhavcopy."""
+    def parse_cached_zip(self, d: date) -> pd.DataFrame | None:
         cache_zip = self.cache_dir / f"bhav_{d.strftime('%Y%m%d')}.csv.zip"
-        if cache_zip.exists():
-            raw_bytes = cache_zip.read_bytes()
-        else:
-            url = self.build_udiff_url(d)
-            raw_bytes = self._download_zip(url)
-            cache_zip.write_bytes(raw_bytes)
-
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        if not cache_zip.exists():
+            return None
+        with zipfile.ZipFile(io.BytesIO(cache_zip.read_bytes())) as zf:
             csv_name = zf.namelist()[0]
             with zf.open(csv_name) as fh:
                 raw_df = pd.read_csv(fh)
         return parse_nse_bhavcopy_df(raw_df, trade_date=d, source=self.provider_name)
+
+    def fetch_day(self, d: date) -> pd.DataFrame:
+        cache_zip = self.cache_dir / f"bhav_{d.strftime('%Y%m%d')}.csv.zip"
+        if not cache_zip.exists():
+            raw_bytes = self._download_zip(self.build_bhavcopy_url(d))
+            cache_zip.write_bytes(raw_bytes)
+        df = self.parse_cached_zip(d)
+        assert df is not None
+        return df
+
+    async def download_zips_async(
+        self,
+        trading_dates: list[date],
+        max_concurrency: int = 8,
+    ) -> tuple[int, int, list[date]]:
+        """Download missing Bhavcopy ZIPs concurrently into local cache_dir (network-only step)."""
+        to_fetch = [
+            d for d in trading_dates
+            if not (self.cache_dir / f"bhav_{d.strftime('%Y%m%d')}.csv.zip").exists()
+        ]
+        skipped_cached = len(trading_dates) - len(to_fetch)
+        if not to_fetch:
+            return 0, skipped_cached, []
+
+        sem = asyncio.Semaphore(max_concurrency)
+        fetched = 0
+        failed: list[date] = []
+
+        limits = httpx.Limits(max_connections=max_concurrency + 2, max_keepalive_connections=max_concurrency)
+        async with httpx.AsyncClient(
+            headers=self._headers,
+            timeout=self.timeout_seconds,
+            follow_redirects=True,
+            limits=limits,
+        ) as client:
+
+            async def _fetch_one(d: date) -> bool:
+                url = self.build_bhavcopy_url(d)
+                out_file = self.cache_dir / f"bhav_{d.strftime('%Y%m%d')}.csv.zip"
+                async with sem:
+                    for attempt in range(3):
+                        try:
+                            resp = await client.get(url)
+                            if resp.status_code == 200 and len(resp.content) > 200:
+                                out_file.write_bytes(resp.content)
+                                return True
+                            if resp.status_code == 404:
+                                return False
+                        except Exception:
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                    return False
+
+            results = await asyncio.gather(*[_fetch_one(d) for d in to_fetch])
+            for d, ok in zip(to_fetch, results, strict=True):
+                if ok:
+                    fetched += 1
+                else:
+                    failed.append(d)
+
+        return fetched, skipped_cached, failed
+
+    def build_yearly_raw_partitions_from_cache(
+        self,
+        trading_dates: list[date],
+        allow_overwrite: bool = False,
+    ) -> int:
+        """Parse cached daily ZIPs offline and persist yearly immutable Parquet partitions."""
+        by_year: dict[int, list[date]] = {}
+        for d in sorted(trading_dates):
+            by_year.setdefault(d.year, []).append(d)
+
+        total_rows = 0
+        for yr, dates in sorted(by_year.items()):
+            pkey = f"year_{yr}"
+            if self._partition_exists(pkey) and not allow_overwrite:
+                existing = pd.read_parquet(self.store.raw_dir / self.provider_name / f"{pkey}.parquet")
+                total_rows += len(existing)
+                continue
+            frames: list[pd.DataFrame] = []
+            for d in dates:
+                parsed = self.parse_cached_zip(d)
+                if parsed is not None and not parsed.empty:
+                    frames.append(parsed)
+            if frames:
+                yr_df = pd.concat(frames, ignore_index=True)
+                self.store.write_raw_snapshot(
+                    yr_df,
+                    provider=self.provider_name,
+                    partition_key=pkey,
+                    allow_overwrite=allow_overwrite,
+                )
+                total_rows += len(yr_df)
+        return total_rows
 
     def ingest(
         self,

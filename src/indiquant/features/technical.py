@@ -12,9 +12,11 @@ import pandas as pd
 def pivot_field(bars: pd.DataFrame, field: str = "tr_close") -> pd.DataFrame:
     """Pivot long OHLCV bars into a date x security_id matrix."""
     col = field if field in bars.columns else ("adj_close" if "adj_close" in bars.columns else "close")
-    piv = bars.pivot_table(index="date", columns="security_id", values=col, aggfunc="last")
-    piv = piv.sort_index()
-    return piv
+    try:
+        piv = bars.pivot(index="date", columns="security_id", values=col)
+    except ValueError:
+        piv = bars.pivot_table(index="date", columns="security_id", values=col, aggfunc="last")
+    return piv.sort_index()
 
 
 def compute_returns(prices: pd.DataFrame, periods: int = 1) -> pd.DataFrame:
@@ -74,8 +76,12 @@ def compute_trend_efficiency_ratio(prices: pd.DataFrame, window: int = 63) -> pd
 
 def compute_adv_inr(bars: pd.DataFrame, window: int = 20) -> pd.DataFrame:
     """Rolling average daily traded value in INR (date x security_id)."""
-    work = bars.copy()
-    if "turnover" not in work.columns or work["turnover"].isna().any():
-        work["turnover"] = work["close"] * work["volume"]
-    piv = work.pivot_table(index="date", columns="security_id", values="turnover", aggfunc="last").sort_index()
+    if "turnover" not in bars.columns or bars["turnover"].isna().any():
+        work = bars.assign(turnover=bars["close"] * bars["volume"])
+    else:
+        work = bars
+    try:
+        piv = work.pivot(index="date", columns="security_id", values="turnover").sort_index()
+    except ValueError:
+        piv = work.pivot_table(index="date", columns="security_id", values="turnover", aggfunc="last").sort_index()
     return piv.rolling(window=window, min_periods=max(5, window // 2)).mean()

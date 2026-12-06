@@ -2,11 +2,12 @@
 
 Features:
 - Strictly point-in-time universe and trailing liquidity/price filters
+- Requires active trading ON `as_of` and >= 90% session coverage over lookback window (never trades stale halted stocks)
+- Vectorized matrix calculation across 2,500+ NSE securities
 - Configurable lookback (6-1, 9-1, 12-1, 12-0) and skip-recent window
 - Monthly / weekly rebalancing (rebalances only on schedule dates; executes next bar open)
 - Turnover-reducing hysteresis buffer (keeps incumbents within top_n + buffer)
 - Configurable portfolio construction: equal, inverse_volatility, rank_weighted
-- Supports both India cash long-only and theoretical long-short
 """
 
 from __future__ import annotations
@@ -25,13 +26,14 @@ from indiquant.strategies.base import BaseStrategy
 class MomentumConfig:
     lookback_days: int = 252
     skip_recent_days: int = 21
-    rebalance_frequency: str = "M"      # "M" (month-end) or "W" (week-end)
+    rebalance_frequency: str = "M"      # "M" (monthly) or "W" (weekly)
     top_n: int = 15
     weighting: str = "inverse_volatility"  # "equal" | "inverse_volatility" | "rank_weighted"
     vol_lookback_days: int = 63
     min_price_inr: float = 20.0
     min_adv_20d_inr: float = 20_000_000.0
     min_history_days: int = 260
+    min_coverage_ratio: float = 0.90    # Must have traded on >= 90% of lookback exchange sessions
     turnover_buffer_rank: int = 5
     long_short: bool = False
     long_gross_weight: float = 1.0
@@ -42,7 +44,7 @@ class CrossSectionalMomentumStrategy(BaseStrategy):
     """Cross-sectional momentum strategy for Indian equities."""
 
     name = "cross_sectional_momentum"
-    version = "1.0.0"
+    version = "1.1.0"
 
     def __init__(self, config: MomentumConfig | None = None) -> None:
         self.config = config or MomentumConfig()
@@ -82,63 +84,63 @@ class CrossSectionalMomentumStrategy(BaseStrategy):
         current_positions: dict[str, int] | None = None,
     ) -> dict[str, float] | None:
         cfg = self.config
-        if len(prices) < max(cfg.min_history_days, cfg.lookback_days + 1):
+        req_len = max(cfg.min_history_days, cfg.lookback_days + 1)
+        if len(prices) < req_len:
             return None
 
         if not self._is_rebalance_day(as_of):
             return None
 
-        # Strictly use only PIT-eligible columns present in prices
+        if as_of not in prices.index:
+            return None
+
         eligible = [s for s in pit_universe if s in prices.columns]
         if not eligible:
             return {}
 
-        px = prices[eligible]
-        scores: dict[str, float] = {}
-        vols: dict[str, float] = {}
+        window = prices[eligible].iloc[-req_len:]
 
-        for sec in eligible:
-            ser = px[sec].dropna()
-            if len(ser) < max(cfg.min_history_days, cfg.lookback_days + 1):
-                continue
-            latest_px = float(ser.iloc[-1])
-            if latest_px < cfg.min_price_inr:
-                continue
+        # 1. Must actually have a valid traded observation ON `as_of` (no stale halted tickers!)
+        latest_px = window.iloc[-1]
+        active_mask = latest_px.notna() & (latest_px >= cfg.min_price_inr)
 
-            if adv_20d is not None and as_of in adv_20d.index and sec in adv_20d.columns:
-                adv = float(adv_20d.loc[as_of, sec])
-                if not np.isfinite(adv) or adv < cfg.min_adv_20d_inr:
-                    continue
+        # 2. Must have traded on >= min_coverage_ratio of the lookback window
+        lookback_slice = window.iloc[-(cfg.lookback_days + 1) :]
+        coverage = lookback_slice.notna().mean(axis=0)
+        active_mask &= coverage >= cfg.min_coverage_ratio
 
-            # 12-minus-1 momentum: P(t - skip) / P(t - lookback) - 1
-            idx_recent = -1 - cfg.skip_recent_days
-            idx_past = -1 - cfg.lookback_days
-            if abs(idx_past) > len(ser) or abs(idx_recent) > len(ser):
-                continue
-            p_recent = float(ser.iloc[idx_recent])
-            p_past = float(ser.iloc[idx_past])
-            if p_past <= 0 or not np.isfinite(p_recent) or not np.isfinite(p_past):
-                continue
+        # 3. Point-in-time 20-day Average Daily Traded Value (INR) liquidity filter
+        if adv_20d is not None and as_of in adv_20d.index:
+            adv_row = adv_20d.loc[as_of].reindex(eligible)
+            active_mask &= adv_row.notna() & (adv_row >= cfg.min_adv_20d_inr)
 
-            mom = (p_recent / p_past) - 1.0
-            if not np.isfinite(mom):
-                continue
-
-            rets = ser.pct_change().dropna().tail(cfg.vol_lookback_days)
-            vol = float(rets.std(ddof=1) * np.sqrt(252.0)) if len(rets) >= 20 else 0.30
-            if not np.isfinite(vol) or vol <= 1e-4:
-                vol = 0.30
-
-            scores[sec] = mom
-            vols[sec] = vol
-
-        if not scores:
+        valid_cols = list(latest_px.index[active_mask])
+        if not valid_cols:
             return {}
 
-        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        # Allow up to 5-session carry ONLY for lookback endpoints (handles occasional 1-2 day non-traded sessions)
+        sub = lookback_slice[valid_cols].ffill(limit=5)
+        p_recent = sub.iloc[-1 - cfg.skip_recent_days]
+        p_past = sub.iloc[0]
+
+        mom_series = (p_recent / p_past.where(p_past > 0)) - 1.0
+        mom_series = mom_series.replace([np.inf, -np.inf], np.nan).dropna()
+        if mom_series.empty:
+            return {}
+
+        # Realized annualized volatility over trailing vol_lookback_days
+        vol_slice = window[mom_series.index].tail(cfg.vol_lookback_days + 1)
+        rets = vol_slice.pct_change(fill_method=None)
+        vol_series = rets.std(ddof=1) * np.sqrt(252.0)
+        vol_counts = rets.notna().sum()
+        vols: dict[str, float] = {}
+        for sec in mom_series.index:
+            v = float(vol_series[sec]) if int(vol_counts[sec]) >= 20 and np.isfinite(vol_series[sec]) else 0.30
+            vols[sec] = v if v > 1e-4 else 0.30
+
+        ranked = sorted(mom_series.items(), key=lambda kv: float(kv[1]), reverse=True)
         rank_map = {sec: i + 1 for i, (sec, _) in enumerate(ranked)}
 
-        # Turnover buffer: keep existing longs still inside top_n + buffer
         incumbents = [
             sec for sec, qty in (current_positions or {}).items()
             if qty > 0 and sec in rank_map and rank_map[sec] <= (cfg.top_n + cfg.turnover_buffer_rank)
