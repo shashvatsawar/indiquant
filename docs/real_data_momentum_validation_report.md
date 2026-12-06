@@ -44,8 +44,8 @@ Full machine-readable report: [nse_cm_2012_2026_strict_quality_report.json](file
 | `survivorship_bias_audit` | CRITICAL | **PASS** | 0 | Verified survivorship-bias-free (558 dead/inactive issuers included PIT). |
 | `stale_prices` | WARNING | **PASS** | 0 | 0 five-day zero-volume flat streaks in ordinary equities. |
 | `suspended_securities` | WARNING | **PASS** | 0 | 0 trades during recorded suspensions. |
-| `unexpected_price_discontinuities` | CRITICAL | **FAIL** | 796 | `0.013%` of bars (`796 / 6,277,966`): unadjusted demergers (e.g. `SIEMENS`, `ADANIENT`), NCLT restructurings, and un-filed consolidations. **Correctly blocks automatic investment-grade sign-off.** |
-| `abnormal_price_movements` | WARNING | **FAIL** | 3,405 | `0.054%` of bars exceed $\pm 25\%$ daily move (mostly low-priced micro-caps, relistings, and F&O no-circuit days). |
+| `unexpected_price_discontinuities` | CRITICAL | **FAIL** | 796 | `0.013%` of bars (`796 / 6,277,966`). Verified examples: `SIEMENS` demerger (Apr 2025, flagged `MANUAL_REVIEW`, not adjusted) and `CCAVENUE` (Oct 2026: price moved ~14 → ~135 with an ISIN change; no matching consolidation filing found in NSE's 2026 feed). The remaining cases have **not been individually classified**. **Correctly blocks automatic investment-grade sign-off.** |
+| `abnormal_price_movements` | WARNING | **FAIL** | 3,405 | `0.054%` of bars exceed $\pm 25\%$ daily move. **Cause not yet analysed** (could be genuine moves, unadjusted corporate actions, or relistings). |
 | `corporate_action_mismatches` | WARNING | **FAIL** | 200 | 0 errors; 200 complex mergers/demergers/incomplete rights flagged for manual review rather than guessed. |
 
 ---
@@ -110,3 +110,26 @@ Each fold optimizes over `[6-1, 9-1, 12-1 (15 stocks), 12-1 (25 stocks), 12-0]` 
 | **Mean** | — | **11 Full OOS Years** | — | `1.04` | **`+23.99%` (`0.61` Sharpe)** | **`+25.56%` (`0.63` Sharpe)** | **`+14.40%`** |
 
 **Key Walk-Forward Finding:** Adaptive walk-forward selection (`0.61` mean OOS Sharpe) does **not** beat the simpler fixed `12-1` parameter baseline (`0.63` mean OOS Sharpe), although `top_n=25` in Folds 4–5 materially reduced OOS drawdowns (`30.4%`–`35.1%` vs `32.8%`–`37.5%`) and improved 2024–2026 OOS Sharpe (`0.72` vs `0.44`). Consistent with quantitative parsimony, **fixed `12-1` with broader diversification (`20–25` positions) is preferred over adaptive lookback switching**.
+
+---
+
+## 6. Robustness Checks (run on the same data; exact values from )
+
+| Test | Net CAGR | Sharpe | Max DD | Reading |
+| :--- | ---: | ---: | ---: | :--- |
+| Baseline (5Cr ADV, top 15) | 23.26% | 0.70 | 48.75% | reference |
+| Quarantine names for 252 sessions after any unexplained +/-35% daily jump | 23.26% | 0.70 | 48.75% | **Bit-identical to baseline.** 825 jump events in 98 names; only 2 of 3,006 fills fell in a quarantine window. Large jumps do not appear to touch the traded universe. This does **not** prove the adjusted series is clean: jumps under 35% (e.g. an unadjusted partial demerger) are not detected by this test. |
+| Quarantine, 2Cr ADV, top 20 | 27.11% | 0.83 | 46.62% | Same conclusion. |
+| 2x slippage and market-impact (about +95 bps/yr extra cost) | 22.07% | 0.66 | 49.55% | Cost-robust at this capital size. |
+| Best 10 days (of 3,449) set to zero return | 18.62% | n/a | n/a | **Result is tail-dependent:** 10 days account for about 4.6 pts of CAGR. The test is one-sided (worst days are not removed), so it overstates fragility, but it shows the edge rests on a few large up-days. |
+
+### What this report does and does not establish
+
+- **Verified:** data coverage (3,700/3,700 sessions), the 12-check audit outcomes, and every number above come from actual runs on actual NSE data. Unit tests (21) pass.
+- **Not established:** statistical significance. Sharpe 0.70 vs 0.49 for Nifty 500 TRI over 13.7 years has not been tested (no bootstrap or confidence interval). Sharpe was also computed with a 6.5% flat risk-free rate (an assumption).
+- **Assumptions, not data:** the 50% write-down on stocks halted for 60 sessions; the tax estimate (assumes 85% of annual gains are realised, flat STCG rates, loss carry-forward); the cost schedule (brokerage = 0, 10 bps base slippage).
+- **Free-data limits:** no point-in-time index membership or sector history; 200 complex corporate actions unadjusted; 796 unexplained discontinuities unclassified. Dataset gate remains **REJECTED**.
+- **Drawdown:** 48.75% unhedged exceeds your stated 30-40% tolerance. Only the 18% vol-targeted variant (39.03%, CAGR 16.24%, 14.32% after estimated tax) fits it, and that variant sits only marginally above the 15% hurdle pre-tax and below it post-tax.
+- **Walk-forward:** adaptive parameter selection did not beat fixed 12-1 (mean OOS Sharpe 0.61 vs 0.63).
+
+**Verdict: not investment-ready.** Strong, cost-robust evidence of a momentum premium in this dataset, with unresolved data-quality gaps and heavy tail dependence.

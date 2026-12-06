@@ -609,6 +609,86 @@ def main() -> None:
     m_2cr = compute_performance_metrics(res_2cr, benchmarks=benchmarks_map)
     m_demerger = compute_performance_metrics(res_demerger_prev, benchmarks=benchmarks_map)
 
+    # ---- Robustness: (a) quarantine names after unexplained jumps, (b) 2x slippage/impact, (c) outlier-day audit ----
+    from indiquant.costs.india_costs import ExecutionSegment
+
+    print("  Running robustness checks (jump quarantine, 2x cost stress, outlier audit)...", flush=True)
+    sig_rets = prepared_strict.signal_prices.pct_change(fill_method=None)
+    jump_mask = sig_rets.abs().ge(0.35).stack()
+    jump_events = list(jump_mask[jump_mask].index)  # (date, security_id)
+    all_pit_dates = sorted(pit_cache_all.keys())
+    date_pos = {d: i for i, d in enumerate(all_pit_dates)}
+    quarantine_by_date: dict[date, set[str]] = {}
+    for jd, jsid in jump_events:
+        p0 = date_pos.get(jd)
+        if p0 is None:
+            continue
+        for q in range(p0, min(p0 + 253, len(all_pit_dates))):
+            quarantine_by_date.setdefault(all_pit_dates[q], set()).add(str(jsid))
+    pit_cache_quarantine = {
+        d: [s for s in lst if s not in quarantine_by_date.get(d, ())] for d, lst in pit_cache_all.items()
+    }
+    n_jump_sids = len({str(s) for _, s in jump_events})
+
+    res_quar = eng_unscaled.run(
+        strategy=CrossSectionalMomentumStrategy(mom_baseline_cfg),
+        security_master=sec_master, corporate_actions=parsed_cas,
+        start_date=eval_start, end_date=eval_end, benchmark_series=nifty500_tri,
+        prepared=prepared_strict, pit_cache_override=pit_cache_quarantine,
+    )
+    res_quar_2cr = eng_2cr.run(
+        strategy=CrossSectionalMomentumStrategy(mom_2cr_cfg),
+        security_master=sec_master, corporate_actions=parsed_cas,
+        start_date=eval_start, end_date=eval_end, benchmark_series=nifty500_tri,
+        prepared=prepared_strict, pit_cache_override=pit_cache_quarantine,
+    )
+    eq_sched = cost_model.get_schedule(ExecutionSegment.EQUITY_DELIVERY)
+    stress_model = IndiaCostModel(
+        schedules={
+            **cost_model.schedules,
+            ExecutionSegment.EQUITY_DELIVERY: dc_replace(
+                eq_sched,
+                slippage_bps=eq_sched.slippage_bps * 2,
+                market_impact_coeff=eq_sched.market_impact_coeff * 2,
+            ),
+        }
+    )
+    eng_stress = BacktestEngine(config=bt_cfg, cost_model=stress_model, risk_config=base_risk_unscaled, calendar=real_calendar)
+    res_stress = eng_stress.run(
+        strategy=CrossSectionalMomentumStrategy(mom_baseline_cfg),
+        security_master=sec_master, corporate_actions=parsed_cas,
+        start_date=eval_start, end_date=eval_end, benchmark_series=nifty500_tri,
+        prepared=prepared_strict, pit_cache_override=pit_cache_all,
+    )
+    m_quar = compute_performance_metrics(res_quar, benchmarks=benchmarks_map)
+    m_quar_2cr = compute_performance_metrics(res_quar_2cr, benchmarks=benchmarks_map)
+    m_stress = compute_performance_metrics(res_stress, benchmarks=benchmarks_map)
+
+    base_r = res_unscaled.returns
+    top10 = base_r.nlargest(10)
+    r_ex = base_r.copy()
+    r_ex.loc[top10.index] = 0.0
+    yrs_b = len(r_ex) / 252.0
+    cagr_ex_top10 = float((1.0 + r_ex).prod() ** (1.0 / yrs_b) - 1.0)
+    fills_touching_jump_names = sum(
+        1 for f in res_unscaled.fills if f.security_id in quarantine_by_date.get(f.fill_date, ())
+    )
+    robustness = {
+        "jump_events_abs_ge_35pct": len(jump_events),
+        "distinct_securities_with_jumps": n_jump_sids,
+        "baseline_fills_within_252d_of_a_jump": fills_touching_jump_names,
+        "baseline_total_fills": len(res_unscaled.fills),
+        "quarantined_5cr_top15": {"net_cagr": m_quar.net_cagr, "sharpe": m_quar.sharpe_ratio, "max_dd": m_quar.max_drawdown, "worst_12m": m_quar.worst_rolling_12m_return},
+        "quarantined_2cr_top20": {"net_cagr": m_quar_2cr.net_cagr, "sharpe": m_quar_2cr.sharpe_ratio, "max_dd": m_quar_2cr.max_drawdown, "worst_12m": m_quar_2cr.worst_rolling_12m_return},
+        "double_slippage_5cr_top15": {"net_cagr": m_stress.net_cagr, "sharpe": m_stress.sharpe_ratio, "max_dd": m_stress.max_drawdown, "total_costs_inr": m_stress.total_transaction_costs_inr},
+        "baseline_best_10_days": {str(k): float(v) for k, v in top10.items()},
+        "baseline_cagr_if_top10_days_zeroed": cagr_ex_top10,
+    }
+    print(f"  [Robustness] quarantine 5Cr: CAGR={m_quar.net_cagr:.2%} Sharpe={m_quar.sharpe_ratio:.2f} MaxDD={m_quar.max_drawdown:.2%} | "
+          f"quarantine 2Cr: CAGR={m_quar_2cr.net_cagr:.2%} | 2x slippage: CAGR={m_stress.net_cagr:.2%} | "
+          f"ex-top10-days CAGR={cagr_ex_top10:.2%} | jump events={len(jump_events)} in {n_jump_sids} names, "
+          f"fills near jumps={fills_touching_jump_names}/{len(res_unscaled.fills)}", flush=True)
+
     tax_unscaled = estimate_indian_capital_gains_tax_drag(res_unscaled)
     tax_governed = estimate_indian_capital_gains_tax_drag(res_governed)
 
@@ -814,6 +894,7 @@ def main() -> None:
         },
         "sensitivity_2cr_adv_broad": m_2cr.to_dict(),
         "sensitivity_demerger_prevclose": m_demerger.to_dict(),
+        "robustness_checks": robustness,
         "benchmarks": {
             "NIFTY_500_TRI": n500_stats,
             "NIFTY_50_TRI": n50_stats,
