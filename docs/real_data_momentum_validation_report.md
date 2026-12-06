@@ -113,7 +113,7 @@ Each fold optimizes over `[6-1, 9-1, 12-1 (15 stocks), 12-1 (25 stocks), 12-0]` 
 
 ---
 
-## 6. Robustness Checks (run on the same data; exact values from )
+## 6. Robustness Checks (run on the same data; exact values from data/reports/real_nse_momentum_results_2013_2026.json)
 
 | Test | Net CAGR | Sharpe | Max DD | Reading |
 | :--- | ---: | ---: | ---: | :--- |
