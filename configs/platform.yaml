@@ -1,0 +1,33 @@
+platform:
+  name: "IndiQuant Research Platform"
+  version: "0.1.0"
+  base_currency: "INR"
+  initial_capital_inr: 1000000.0
+  research_hurdle_cagr: 0.15
+  preferred_target_cagr: 0.20
+  max_tolerable_drawdown: 0.35
+  timezone: "Asia/Kolkata"
+
+paths:
+  data_root: "data"
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  metadata_db: "data/metadata/indiquant.db"
+  duckdb_path: "data/processed/market_data.duckdb"
+  quality_reports_dir: "data/quality_reports"
+  experiments_dir: "data/experiments"
+  paper_trading_dir: "data/paper_trading"
+  reports_dir: "data/reports"
+
+benchmarks:
+  primary: "NIFTY50_TRI"
+  broad: "NIFTY500_TRI"
+  cash_rate_annual: 0.065  # 6.5% RBI T-Bill / LiquidBees proxy (configurable)
+
+logging:
+  level: "INFO"
+  json_format: false
+
+execution_safety:
+  live_trading_enabled: false  # HARD LOCK: Never enable without explicit written authorization
+  require_validation_approval: true

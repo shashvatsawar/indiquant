@@ -1,0 +1,15 @@
+paper_trading:
+  enabled: true
+  strict_isolation_no_live_broker: true
+  initial_capital_inr: 1000000.0
+  strategy_name: "cross_sectional_momentum"
+  schedule_cron: "30 16 * * 1-5"  # 4:30 PM IST post-market NSE Bhavcopy update
+  execution_price_assumption: "next_open"
+  slippage_bps: 10.0
+  reconciliation_tolerance_bps: 25.0
+  state_dir: "data/paper_trading"
+  alerts:
+    drawdown_alert_pct: 0.10
+    daily_loss_alert_pct: 0.03
+    data_validation_fail_halt: true
+    fill_reconciliation_drift_bps: 30.0

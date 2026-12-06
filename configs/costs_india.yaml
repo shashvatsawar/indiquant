@@ -1,0 +1,53 @@
+# Indian Equity Market Transaction Costs & Execution Constraints (NSE)
+# Based on SEBI & Finance Act statutory rates (configurable as tax laws change)
+
+equity_delivery:
+  brokerage_pct: 0.0           # Discount broker delivery brokerage (e.g., Zerodha ₹0); override if full-service
+  brokerage_flat_inr: 0.0
+  brokerage_max_inr: 20.0
+  stt_buy_pct: 0.001           # 0.1% on Buy
+  stt_sell_pct: 0.001          # 0.1% on Sell
+  exchange_tx_pct: 0.0000297   # NSE uniform equity cash transaction charge (~0.00297%)
+  sebi_turnover_pct: 0.000001  # ₹10 per crore (0.0001%)
+  stamp_duty_buy_pct: 0.00015  # 0.015% on Buy only
+  gst_rate: 0.18               # 18% on (brokerage + exchange_tx + sebi_turnover)
+  dp_charge_per_sell_isin_inr: 15.93  # CDSL/NSDL DP charge on sell debit (₹13.50 + 18% GST)
+  slippage_bps: 10.0           # Conservative baseline 10 bps market impact / half-spread
+  market_impact_coeff: 0.10    # Square-root impact coefficient vs ADV participation
+  max_adv_participation: 0.05  # Cap single-day fill at 5% of 20-day Average Daily Volume
+  overnight_short_allowed: false
+
+equity_intraday:
+  brokerage_pct: 0.0003        # 0.03% or ₹20 flat whichever is lower
+  brokerage_max_inr: 20.0
+  stt_buy_pct: 0.0
+  stt_sell_pct: 0.00025        # 0.025% on Sell only
+  exchange_tx_pct: 0.0000297
+  sebi_turnover_pct: 0.000001
+  stamp_duty_buy_pct: 0.00003  # 0.003% on Buy only
+  gst_rate: 0.18
+  dp_charge_per_sell_isin_inr: 0.0
+  slippage_bps: 8.0
+  overnight_short_allowed: false
+
+stock_futures:
+  brokerage_pct: 0.0003
+  brokerage_max_inr: 20.0
+  stt_buy_pct: 0.0
+  stt_sell_pct: 0.0005         # 0.05% on Sell (Finance Act revised futures STT)
+  exchange_tx_pct: 0.0000173   # NSE uniform equity futures transaction charge (~0.00173%)
+  sebi_turnover_pct: 0.000001
+  stamp_duty_buy_pct: 0.00002  # 0.002% on Buy only
+  gst_rate: 0.18
+  slippage_bps: 8.0
+  min_contract_notional_inr: 1500000.0  # SEBI ₹15L–₹20L minimum lot contract value
+  span_plus_elm_margin_pct: 0.22        # Typical 20–25% SPAN + Exposure margin on single-stock futures
+  monthly_rollover_cost_bps: 12.0       # Rollover spread + statutory cost every monthly expiry
+  overnight_short_allowed: true
+
+slbm:
+  annual_borrow_fee_pct: 0.08           # Indicative 8% p.a. dynamic market borrow fee (varies widely)
+  intermediary_processing_pct: 0.20     # 20% of gross borrow fee
+  gst_rate: 0.18
+  dp_charge_inr: 15.93
+  overnight_short_allowed: true

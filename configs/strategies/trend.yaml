@@ -1,0 +1,26 @@
+strategy:
+  name: "time_series_trend_following"
+  version: "1.0.0"
+  execution_mode: "india_cash_long_only"
+
+parameters:
+  signal_type: "composite"     # Options: ma_crossover, breakout, composite
+  fast_ma_days: 50
+  slow_ma_days: 200
+  breakout_entry_days: 55      # Donchian channel high breakout
+  breakout_exit_days: 20       # Donchian channel low exit
+  trend_strength_window: 63    # Efficiency ratio / ADX-like slope t-stat
+  min_trend_strength: 0.20
+  vol_lookback_days: 20
+  target_position_vol: 0.015   # 1.5% annualized vol contribution per position
+  max_positions: 15
+  max_position_weight: 0.10
+  regime_filter_enabled: true
+  regime_benchmark_ma_days: 200
+  min_adv_20d_inr: 20000000.0
+  rebalance_frequency: "W"     # Weekly signal evaluation to limit excessive churn
+
+horizons:
+  short: {fast_ma_days: 20, slow_ma_days: 60, breakout_entry_days: 20, breakout_exit_days: 10}
+  medium: {fast_ma_days: 50, slow_ma_days: 200, breakout_entry_days: 55, breakout_exit_days: 20}
+  long: {fast_ma_days: 100, slow_ma_days: 250, breakout_entry_days: 100, breakout_exit_days: 50}

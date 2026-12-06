@@ -1,0 +1,44 @@
+# Data Sources Configuration
+# Secrets (API keys, vendor credentials) must be provided via environment variables
+# e.g., TRUEDATA_API_KEY, CMIE_API_KEY, ZERODHA_API_KEY — NEVER hardcoded here.
+
+default_provider: "nse_udiff"
+
+providers:
+  nse_udiff:
+    enabled: true
+    base_url: "https://nsearchives.nseindia.com/content/cm"
+    corp_actions_url: "https://www.nseindia.com/api/corporates-corporateActions"
+    rate_limit_seconds: 1.0
+    max_retries: 4
+    timeout_seconds: 20
+    cache_raw: true
+    survivorship_bias_free: true   # Daily full-market bhavcopies contain all traded stocks on that date
+    adjusted_prices_included: false # Raw bhavcopies are unadjusted; adjusted internally by corporate_actions engine
+
+  local_vendor_parquet:
+    enabled: true
+    description: "Licensed vendor exports (e.g., CMIE ProwessDx, Refinitiv/LSEG, Norgate, TrueData)"
+    raw_import_dir: "data/raw/vendor_imports"
+    survivorship_bias_free: true
+    adjusted_prices_included: false
+
+  yahoo_finance:
+    enabled: true
+    suffix: ".NS"
+    rate_limit_seconds: 0.5
+    max_retries: 3
+    timeout_seconds: 15
+    cache_raw: true
+    # CRITICAL WARNING: Yahoo Finance omits delisted Indian equities and has inconsistent bonus/rights adjustments.
+    # Datasets sourced solely from Yahoo Finance are flagged as SURVIVORSHIP_BIASED and are NOT investment-grade.
+    survivorship_bias_free: false
+    adjusted_prices_included: true
+
+validation:
+  max_daily_return_threshold: 0.25         # >25% move without corporate action triggers anomaly review (NSE circuit max 20% for non-F&O)
+  min_daily_return_threshold: -0.25
+  stale_price_consecutive_days: 5          # Flag if OHLC identical and volume == 0 for 5+ trading days
+  missing_session_critical_pct: 0.02       # >2% missing exchange trading sessions -> FAIL critical gate
+  cross_source_close_tolerance_pct: 0.005  # 0.5% tolerance when cross-checking two sources
+  allow_price_interpolation: false         # NEVER interpolate missing financial prices into tradable bars

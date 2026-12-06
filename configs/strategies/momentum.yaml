@@ -1,0 +1,25 @@
+strategy:
+  name: "cross_sectional_momentum"
+  version: "1.0.0"
+  execution_mode: "india_cash_long_only"  # Options: india_cash_long_only, theoretical_long_short
+
+parameters:
+  lookback_days: 252           # 12 months
+  skip_recent_days: 21         # Skip most recent 1 month (12-1 momentum)
+  rebalance_frequency: "M"     # Monthly rebalancing (last trading day of month -> execute next trading day open)
+  top_n: 15                    # Portfolio size (at ₹10L capital -> ~₹66,667 per stock, well above DP fee drag)
+  weighting: "inverse_volatility"  # Options: equal, inverse_volatility, rank_weighted
+  vol_lookback_days: 63
+  min_price_inr: 20.0
+  min_adv_20d_inr: 20000000.0  # ₹2 Cr daily turnover liquidity filter
+  min_history_days: 260
+  max_position_weight: 0.10
+  max_sector_weight: 0.30
+  turnover_buffer_rank: 5      # Hold existing winner if still within top_n + buffer to curb turnover & STT
+
+alternatives:
+  lookback_variants:
+    - {lookback_days: 126, skip_recent_days: 21}  # 6-1 momentum
+    - {lookback_days: 189, skip_recent_days: 21}  # 9-1 momentum
+    - {lookback_days: 252, skip_recent_days: 21}  # 12-1 momentum (baseline)
+    - {lookback_days: 252, skip_recent_days: 0}   # 12-0 momentum

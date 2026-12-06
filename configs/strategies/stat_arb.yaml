@@ -1,0 +1,35 @@
+strategy:
+  name: "cointegration_stat_arb"
+  version: "1.0.0"
+  # CRITICAL: Distinguish theoretical long-short research from India-executable modes:
+  # - theoretical_long_short: Cash fractional L/S (academic/institutional baseline)
+  # - india_stock_futures: Enforces F&O eligibility, SEBI ₹15L-20L lot sizes, SPAN+ELM margin, monthly rollover
+  # - india_slbm_cash: Models SLBM borrow fee (8% p.a. + 20% processing + GST) & delivery STT
+  execution_mode: "theoretical_long_short"
+
+parameters:
+  formation_window_days: 252
+  min_observations: 180
+  same_sector_only: true
+  eg_pvalue_threshold: 0.05
+  fdr_alpha: 0.10                 # Benjamini-Hochberg FDR control across all candidate pairs
+  adf_spread_pvalue_max: 0.05
+  kpss_spread_pvalue_min: 0.05
+  min_half_life_days: 2.0
+  max_half_life_days: 45.0
+  hedge_ratio_method: "kalman"    # Options: fixed_ols, rolling_ols, kalman
+  rolling_hedge_window: 60
+  kalman_delta: 0.0001
+  kalman_obs_cov: 0.001
+  zscore_window: 30
+  entry_zscore: 2.0
+  exit_zscore: 0.5
+  stop_loss_zscore: 3.5
+  max_holding_days: 30
+  breakdown_check_window: 60
+  breakdown_pvalue_threshold: 0.20  # Exit pair if rolling EG p-value degrades above 0.20
+  max_active_pairs: 5
+  capital_per_pair_weight: 0.20
+  enable_johansen_baskets: true
+  johansen_det_order: 0
+  johansen_k_ar_diff: 1

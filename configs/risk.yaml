@@ -1,0 +1,39 @@
+# Centralized Risk Management Configuration
+
+position_limits:
+  max_single_position_weight: 0.10     # Max 10% of portfolio NAV in one stock
+  min_position_value_inr: 15000.0      # Avoid tiny orders eaten by ₹15.93 DP charges
+  max_sector_weight: 0.30              # Max 30% in any single sector
+
+exposure_limits:
+  max_gross_exposure: 1.00             # 1.0x for unleveraged cash long-only; configurable for L/S
+  max_net_exposure: 1.00
+  min_net_exposure: 0.00               # Set to -0.25 or -1.00 only for futures/theoretical L/S
+  max_leverage: 1.00
+
+volatility_targeting:
+  enabled: true
+  target_annual_volatility: 0.18       # 18% annualized portfolio vol target
+  lookback_days: 63
+  min_vol_scalar: 0.25
+  max_vol_scalar: 1.00                 # Never lever above 1.0x in cash delivery mode
+
+drawdown_controls:
+  soft_drawdown_threshold: 0.15        # Scale risk to 50% at 15% drawdown
+  soft_drawdown_scale: 0.50
+  hard_drawdown_halt: 0.30             # Emergency trading halt at 30% drawdown (within 30–40% tolerance)
+  daily_loss_limit_pct: 0.04           # Halt new risk entries if intraday/daily NAV loss > 4%
+
+liquidity_and_correlation:
+  min_adv_20d_inr: 20000000.0          # ₹2 Crore min 20-day average daily traded value
+  max_order_pct_of_adv: 0.05           # Never exceed 5% of 20d ADV
+  max_pairwise_correlation: 0.85       # Flag/cap highly correlated additions
+  correlation_lookback_days: 63
+
+strategy_risk_budgets:
+  momentum: 0.45
+  trend_following: 0.35
+  stat_arb: 0.20
+
+emergency_halt:
+  manual_kill_switch: false
